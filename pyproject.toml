@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "randaosim"
+version = "0.1.0.dev0"
+description = "Small, tested simulator for RANDAO manipulation (selfish mixing, forking) and Bitcoin selfish mining"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Lakshya Jain" }]
+keywords = ["ethereum", "randao", "consensus", "selfish-mining", "mdp", "simulation"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Scientific/Engineering",
+]
+dependencies = ["numpy>=1.24", "matplotlib>=3.7"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.5", "nbconvert>=7", "ipykernel>=6", "nbformat>=5"]
+
+[project.urls]
+Homepage = "https://github.com/lakshyajain-0291/randao-fork-analysis"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/randaosim"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "src"]
+addopts = "-q --doctest-modules"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "NPY"]
