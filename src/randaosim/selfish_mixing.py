@@ -21,6 +21,7 @@ which is the "SM" column of Table 2 in Nagy et al. (2025).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from math import comb
 
 import numpy as np
@@ -63,6 +64,7 @@ def _expected_max(xs: np.ndarray, cdf: np.ndarray, t: int) -> float:
     return float((candidates * pmf).sum())
 
 
+@lru_cache(maxsize=512)
 def solve(alpha: float, L: int = EPOCH_LENGTH, tol: float = 1e-12, max_iter: int = 5000) -> Result:
     """Optimal selfish-mixing effective share for adversarial stake ``alpha``.
 

@@ -180,6 +180,7 @@ class _Model:
         return new_U, p_hide
 
 
+@lru_cache(maxsize=512)
 def solve(
     alpha: float,
     p_boost: float = P_BOOST,
