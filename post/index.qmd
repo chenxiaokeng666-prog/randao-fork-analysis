@@ -1,118 +1,149 @@
-# Forking the RANDAO: Manipulating Ethereum's Distributed Randomness Beacon
-
-## Executive Summary
-
-This blog examines **"Forking the RANDAO: Manipulating Ethereum's Distributed Randomness Beacon"** (Nagy _et al._, 2025), a recent and influential study on Ethereum's consensus security. We chose this paper because it provides a deep, formal analysis of a new attack against Ethereum's randomness beacon, a core component of its proof-of-stake protocol. This attack ,called the *RANDAO forking* strategy ,augments previously known block-withholding (or "selfish mixing") tactics, significantly biasing the beacon and threatening fairness and reliability for users. We summarise the problem (Ethereum's RANDAO beacon can be manipulated), review related work on randomness attacks, and explain the paper's approach (an extended attack strategy analysed via Markov decision processes). We also discuss the paper's limitations (e.g. its dependence on large-stake adversaries and fixed protocol parameters) and how they might be addressed, including cryptographic fixes like verifiable random functions (VRFs) and delay functions (VDFs). Finally, we summarise the empirical findings: the authors searched years of Ethereum consensus data but found **no clear evidence** that anyone has yet exploited these strategies in the wild. We include a comparison table of related works and diagrams illustrating the attack and its results throughout.
-
+---
+title: "Forking the RANDAO: a review and a reproduction"
+subtitle: "How large Ethereum stakers can bias the randomness beacon, and what a small simulator says about the numbers"
+author:
+  - Aradhya Mahajan
+  - Shivanshu Verma
+  - Lakshya Jain
+license: "CC BY 4.0"
 ---
 
-## Problem Statement
+## Summary
 
-Randomness is critical in proof-of-stake (PoS) blockchains for fair leader selection. Ethereum uses a *distributed randomness beacon* called **RANDAO**, in which each validator contributes a random value (by signing the current epoch number) and the results are XORed into a running mix. The final randomness output is used to assign future block-proposal slots. However, Ethereum's commit-reveal design has a **bias vulnerability**: if validators deliberately skip publishing in a slot (a "missed block"), they omit their contribution and can influence the beacon outcome. By withholding blocks at the end of an epoch ("tail slots"), a validator can skew the randomness to increase its chance of being chosen later. Prior work showed that large staking pools could exploit this *selfish mixing* strategy to win extra slots ,a 20% pool could gain roughly +0.7% more slots than their fair share.
+This post reviews **"Forking the RANDAO: Manipulating Ethereum's Distributed Randomness Beacon"** by Nagy, Tapolcai, Seres and Ladóczki ([IACR ePrint 2025/037](https://eprint.iacr.org/2025/037)), a formal study of a new attack on the randomness that Ethereum uses to pick block proposers.
 
-**Forking the RANDAO** introduces a more aggressive twist. Instead of simply not publishing a block, an adversarial validator can attempt to *fork out* an honest block from the chain entirely, removing that block's randomness contribution while simultaneously capturing its transaction fees and rewards. This is substantially more damaging: it can roughly double the attacker's gain over selfish mixing alone, and it undermines chain reliability by discarding already-published transactions. In summary, Ethereum's current randomness beacon can be strategically manipulated by validators who omit or replace blocks, creating unfair advantage and eroding network trust.
+The attack, *RANDAO forking*, extends the known block-withholding tactic ("selfish mixing"): instead of only skipping its own blocks, a large staker can knock an honest block out of the chain to remove that block's contribution to the randomness. We summarise the problem, the related work, the paper's model and results, its limitations and the proposed fixes. The authors found **no statistically significant evidence** that anyone has used these strategies on mainnet.
 
----
+We also wrote a small, tested simulator, [`randaosim`](https://github.com/lakshyajain-0291/randao-fork-analysis), and used it to check the paper's numbers. The selfish-mixing and Bitcoin baselines reproduce exactly; the forking results reproduce for the paper's small illustrative model; the headline forking column needs the paper's much larger model, which we did not rebuild. See [Reproducing the numbers](#reproducing-the-numbers).
 
-## Related Work
+Figure and table numbers refer to the January 2025 ePrint version of the paper.
 
-Randomness manipulation in blockchain consensus has a reasonably long research history, and this paper sits at the end of a clear lineage.
+## The problem
 
-<!-- DIAGRAM 1: Related Work Timeline -->
-<!-- Placeholder: Insert a horizontal timeline graphic showing the progression:
-     Eyal & Sirer (2014) → Wahrstätter (2023) → Alpturer & Weinberg (2024) → Nagy et al. (2025) → EIP-7998 (2025)
-     Each node should briefly label the key contribution. -->
+Proof-of-stake blockchains need fair randomness to choose block proposers. Ethereum uses a *distributed randomness beacon* called **RANDAO**: every block contains a value (`randao_reveal`, a BLS signature of the epoch number) whose hash is XORed into a running mix. The mix at the end of epoch *e* decides the proposers of epoch *e + 2*.
 
-The earliest and most well-known analogue is **selfish mining** in proof-of-work Bitcoin, formalised by [Eyal & Sirer (2014)](https://arxiv.org/abs/1311.0243). They showed that a miner controlling ≥25% of hash power can earn disproportionate block rewards by strategically withholding newly mined blocks and releasing them to orphan honest miners' work. The core mechanism ,private chain building followed by strategic release ,is structurally similar to the RANDAO forking attack, though the target (randomness bias vs. pure revenue) and protocol context (PoW vs. PoS) differ considerably.
+The weakness is that a proposer can *withhold* its block. A missed block contributes nothing to the mix, so a validator who controls the last slots of an epoch (the "tail") can choose between several possible outputs by publishing or skipping each of them, and pick the one that gives it the most future slots. This is **selfish mixing**. Prior work showed that a staking pool with 20% of the stake gains about **0.68 percentage points** of extra slots this way (20.68% instead of 20%, about 3.4% more in relative terms).
 
-In the Ethereum PoS context, the first serious treatment of RANDAO manipulation came from a 2023 Ethereum Research forum post by [Wahrstätter ("Selfish Mixing and RANDAO Manipulation")](https://ethresear.ch/t/selfish-mixing-and-randao-manipulation/16081). Wahrstätter quantified how strategically missing tail slots could shift the RANDAO output and reassign future block proposals. Using simulations and historical beacon chain data, he showed that major pools like Lido had encountered dozens of realistic opportunities to bias RANDAO. This was an important empirical contribution, though the post was informal and did not optimise the attack strategy.
+**Forking the RANDAO** adds a more aggressive move. Instead of skipping its own block, the adversary arranges for an *honest* block to be dropped from the chain (an ex-ante reorg), which removes that block's contribution to the mix. The adversary can also take the transactions and MEV of the dropped block. For large stakers, combining this with selfish mixing roughly doubles the extra share compared with selfish mixing alone (Table 2), and every forked block lowers the chain's throughput.
 
-[Alpturer & Weinberg (2024)](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.AFT.2024.10) formalised selfish mixing as a Markov Decision Process, computing the theoretically optimal withholding strategy for any stake fraction α. Their key findings: a 20% staker gains roughly +0.68% additional proposals; a 10% staker gains about +0.19%. They also showed repeated manipulation misses ~0.3% of slots, slightly reducing chain throughput. Importantly, their model is restricted to block withholding only ,forking out honest blocks was explicitly out of scope.
+## Related work
 
-[Nagy et al. (2025)](https://eprint.iacr.org/2025/037) is the first work to study forking attacks on RANDAO directly. They extend the MDP framework of Alpturer & Weinberg to cover cross-epoch attack strings and introduce the forking strategy as a formal object of study. On the fix side, [EIP-7998 (2025)](https://eips.ethereum.org/EIPS/eip-7998) is a draft Ethereum protocol proposal that would convert `randao_reveal` into a per-slot BLS-based VRF, directly eliminating the bias vector this paper identifies.
+The attack is the latest step in a clear line of work:
 
-The table below summarises the key papers:
+```{mermaid}
+timeline
+    2014 : Eyal & Sirer, selfish mining in Bitcoin
+    2023 : Wahrstätter, selfish mixing on Ethereum
+    2024 : Alpturer & Weinberg, optimal selfish mixing as an MDP
+    2025 : Nagy et al., forking the RANDAO
+         : EIP-7998, randao_reveal as a VRF (draft)
+```
 
-| **Paper** | **Year** | **Method** | **Key Result** | **Limitation** |
+The best-known analogue is **selfish mining** in proof-of-work Bitcoin, formalised by [Eyal & Sirer (2014)](https://arxiv.org/abs/1311.0243). A miner with enough hash power can earn more than its share of block rewards by withholding the blocks it finds and releasing them strategically to orphan honest miners' blocks. The mechanism, building a private chain and releasing it to orphan honest work, is structurally similar to RANDAO forking, although the goal (biasing randomness rather than revenue) and the protocol differ.
+
+On Ethereum, the first serious look at RANDAO manipulation was a 2023 Ethereum Research post by [Wahrstätter ("Selfish Mixing and RANDAO Manipulation")](https://ethresear.ch/t/selfish-mixing-and-randao-manipulation/16081). Using simulations and historical beacon-chain data, he showed how missing tail slots shifts the RANDAO output and that large pools such as Lido had many realistic opportunities to do so. The post was informal and did not compute an optimal strategy.
+
+[Alpturer & Weinberg (2024)](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.AFT.2024.10) formalised selfish mixing as a Markov decision process and computed the optimal withholding strategy for any stake α: a 20% staker gains about +0.68 percentage points of slots and a 10% staker about +0.19. Their model covers withholding only; forking honest blocks is out of scope.
+
+[Nagy et al. (2025)](https://eprint.iacr.org/2025/037) are the first to study forking attacks on RANDAO. They extend the MDP of Alpturer & Weinberg to attack strings that cross the epoch boundary. On the fix side, [EIP-7998](https://eips.ethereum.org/EIPS/eip-7998) is a draft proposal that turns `randao_reveal` into a per-slot BLS-based VRF, removing the bias that both attacks exploit.
+
+| Paper | Year | Method | Key result | Limitation |
 |---|---|---|---|---|
-| [Wahrstätter](https://ethresear.ch/t/selfish-mixing-and-randao-manipulation/16081) (Ethereum Research) | 2023 | Data analysis, simulation | Showed large pools could bias RANDAO by selfish mixing; e.g. Lido had opportunities to gain extra slots. | Informal forum post; not a formal model; no attack optimisation. |
-| [Alpturer & Weinberg](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.AFT.2024.10) | 2024 | MDP optimization | Formulated selfish-mixing as MDP; found 20% stake → +0.7% block gain via optimal withholding. | Only covers withholding; ignores forking attacks. |
-| [Nagy et al.](https://eprint.iacr.org/2025/037) (this paper) | 2025 | MDP + new attack | Introduced "forking" strategy; doubling bias when combined with selfish mixing; e.g. 28.1% stake → +8.37%. | Requires ≥20% stake and favorable slot pattern; complex cross-epoch state. |
-| [EIP-7998](https://eips.ethereum.org/EIPS/eip-7998) (proposed fix) | 2025 | Protocol upgrade (VRF) | Use per-slot BLS-VRF instead of simple RANDAO, eliminating the bias vector. | Draft proposal (hard fork needed); implementation and upgrade timeline uncertain. |
-| [Eyal & Sirer (Bitcoin)](https://arxiv.org/abs/1311.0243) | 2014 | Analysis + simulation | Selfish mining in PoW: ≥25% hash power → disproportionate block rewards. | Applies to PoW, not PoS. |
+| [Eyal & Sirer](https://arxiv.org/abs/1311.0243) | 2014 | Analysis + simulation | Selfish mining pays above 1/3 of hash power even if every tie is lost (γ = 0), and at any size if every tie is won (γ = 1). | Proof of work, not proof of stake. |
+| [Wahrstätter](https://ethresear.ch/t/selfish-mixing-and-randao-manipulation/16081) | 2023 | Data analysis, simulation | Large pools could bias RANDAO by selfish mixing; Lido had many opportunities. | Informal; no optimal strategy. |
+| [Alpturer & Weinberg](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.AFT.2024.10) | 2024 | MDP | Optimal selfish mixing: 20% stake → 20.68% of slots. | Withholding only, no forking. |
+| [Nagy et al.](https://eprint.iacr.org/2025/037) | 2025 | MDP + new attack | Forking + selfish mixing: the largest pool (28.1%) gains 8.37% in relative terms. | Needs ≥ 20% stake and a favourable slot pattern; approximate policy. |
+| [EIP-7998](https://eips.ethereum.org/EIPS/eip-7998) | 2025 | Protocol change (VRF) | Per-slot BLS-VRF instead of RANDAO reveals removes the bias. | Draft; needs a hard fork. |
 
-The clearest takeaway from this lineage is that Nagy et al.'s forking attack is not an isolated discovery ,it is a direct extension of the selfish mixing line of work, and combining the two strategies yields significantly higher gains than either alone.
+## The attack and its analysis
 
----
+Nagy et al. do not propose a protocol fix: their contribution is the attack and its formal analysis. The simplest case is the slot pattern the authors write as **AH·A**: the adversary (A) owns slot 30 of epoch *e*, an honest validator (H) owns slot 31 (the last, or "tail", slot), and the adversary owns slot 0 of epoch *e + 1*.
 
-## Proposed Solution (Attack and Analysis)
+![The AH·A attack. The adversary decides in slot 30, before it sees the honest validator's contribution in slot 31, and may regret that decision later (from our presentation).](images/ah-a-attack.png)
 
-Nagy et al. do not propose a protocol fix ,their main contribution is the *attack strategy itself* and its formal analysis. The core idea involves a specific slot arrangement the authors denote **AH·A**: the adversary is scheduled to propose the last slot of epoch *e*, an honest validator proposes the slot immediately before the epoch boundary, and the adversary is again scheduled first in epoch *e+1*.
+In slot 30 the adversary builds its block but keeps it private. The honest validator publishes slot 31 on top of slot 29, as usual. In slot 0 the adversary builds on its *own* hidden slot-30 block and publishes both. Its slot-0 block is on time and receives the **proposer boost** (extra fork-choice weight equal to 40% of the stake), and together with the adversary's own votes that is enough to win the fork choice whenever the adversary holds at least 20% of the stake. The honest slot-31 block is orphaned and its RANDAO contribution disappears.
 
-![AH.A Attack](image-1.png)
+Why 20%? Theorem 1 of the paper says that with $a_1$ adversarial slots followed by $h$ honest ones, the adversary can fork the honest ones out if
 
-Under this arrangement, the adversary secretly builds their own block for slot 30 without broadcasting it, lets the honest validator publish at slot 31, then at the epoch boundary releases their private fork of two blocks, orphaning the honest block. The honest block's RANDAO contribution is stripped from the canonical chain. Crucially, because Ethereum uses LMD-GHOST fork-choice with a *proposer boost*, the adversary's branch wins the fork provided they hold ≥20% stake. The adversary therefore gains twice: they manipulate future leader selection *and* capture the MEV and fees from the orphaned honest block.
+$$a_1 \ge \frac{h(1 - 2\alpha) - p_\text{boost}}{\alpha}.$$
 
-The authors formalise this using a **Markov Decision Process (MDP)**. Each MDP state represents the current "attack string" ,the sequence of adversarial (A) and honest (H) slots seen in an epoch. The adversary's actions at each state are to publish or withhold, and in the forking case, to build a competing private chain. Transition probabilities are governed by stake fraction α; the reward function counts slots ultimately controlled by the adversary.
+With $a_1 = h = 1$ and $p_\text{boost} = 0.4$ this is $1 \ge (0.6 - 2\alpha)/\alpha$, that is $3\alpha \ge 0.6$, or **α ≥ 0.2**.
 
-Because the forking attack spans an epoch boundary, the authors extend the standard MDP to what they call an **extended attack string**, requiring the adversary to evaluate RANDAO outcomes across two consecutive epochs simultaneously. This substantially expands the state space, which they manage through state-space reductions and approximate policy iteration.
+The catch is timing. The adversary must decide in slot 30 whether to hide its block, before it knows the honest contribution of slot 31. What it *does* know in slot 30 is the outcome of a successful fork (its own reveal in, the honest one out). After slot 31 it learns the rest and can either finish the fork or **regret** it: give up its hidden slot-30 block and build slot 0 on the honest chain instead. That gives the three outcomes in the figure above.
 
-Numerically, their results show:
+The authors model this as a **Markov decision process (MDP)**. Its states are *extended attack strings*: the pattern of A and H slots around the current epoch boundary, plus the tail of the next epoch, which is already known. Actions are proposing, missing, hiding, forking and regretting. The reward is the number of slots the adversary gets in epoch *e + 2* minus the slots it sacrificed. Because some decisions are made before all outcomes are known, the model samples "stochastic observations" inside each transition, and the authors solve it by value iteration. Their full results use attack strings with up to 6 tail slots and 2 head slots, EAS(6, 2); they also present a 16-state version, EAS(2, 1), as an illustration.
 
-- A **28.1% staker** can increase effective slot share from 28.1% to approximately **36.5%** under the combined selfish-mixing + forking strategy ,an excess gain roughly double that of selfish mixing alone.
-- A **40% staker** reaches ~47.5% effective share, compared to ~42.6% under selfish mixing alone.
-- Even at **45% stake**, Ethereum remains less biasable than Bitcoin's PoW selfish mining (53.78% vs ~70% effective share).
+Their main numbers (Table 2 and Section 5):
 
-![Percentages](image-2.png)
----
+- The largest staking pool, with **28.1%** of the stake, can raise its share by **8.37% in relative terms**, to about **30.45%** of slots.
+- A **40%** staker gets **47.49%** of slots with forking, against **42.62%** with selfish mixing alone.
+- To get half of all slots an adversary needs **41.95%** of the stake with forking, against **46.24%** with selfish mixing alone.
+- Forking beats selfish mixing from about **α = 0.08** (Figure 7).
+- Even at **45%** stake, Ethereum is less biasable than Bitcoin is to selfish mining (**53.78%** of slots against **70.94%** of blocks with γ = 1), although the objectives differ: slots in one case, block rewards in the other.
 
-## Gaps and Limitations
+## Gaps and limitations
 
-The paper is thorough, but several aspects warrant scrutiny.
+**The 20% requirement limits who can attack.** Only the largest staking pools can fork, and only when they hold the right slot pattern. Lido is above the threshold; most validators are far below it. The paper could be more explicit about who the realistic attackers are.
 
-**The ≥20% stake requirement is a significant constraint.** The attack is only practically relevant for the very largest staking pools. While Lido clearly meets that threshold, this is not a systemic threat that affects the broader validator population. The paper could be more explicit about who the realistic threat actors are and what concentration of stake is actually required in practice under different slot-ordering probabilities.
+**Global optimality is not guaranteed.** The authors state that proving optimality is infeasible because of the size of the state space. Their strategy is a lower bound on what an attacker can achieve, not an upper bound.
 
-**Global optimality cannot be guaranteed.** The authors explicitly acknowledge that proving global optimality of their MDP strategies is infeasible due to state space size. The reductions and approximations they employ are reasonable, but it remains possible that a more damaging strategy exists and was not discovered. The computed gains should therefore be treated as lower bounds on worst-case manipulation, not upper bounds.
+**The rational-actor assumption is idealised.** The model treats validators as pure slot-maximisers. Large stakers face reputational and regulatory constraints, and being caught manipulating RANDAO could be very costly. The paper does not model that risk.
 
-**The rational actor assumption is idealized.** The model assumes validators are purely profit-maximising agents. In practice, large stakers like Lido operate under significant reputational and regulatory constraints. Being detected manipulating RANDAO would likely be commercially catastrophic. The paper does not model this reputational risk, which may substantially change the real-world incentive calculus.
+**The analysis is specific to Ethereum's current parameters.** It assumes LMD-GHOST with a 0.4 proposer boost, 32-slot epochs and a synchronous network, and does not study how sensitive the results are to these parameters. We look at two of them [below](#beyond-the-paper).
 
-**The analysis is Ethereum-specific.** It presumes LMD-GHOST fork choice with proposer boost and a fixed 12-second slot time. Protocol changes, even modest ones like adjusting epoch length or proposer boost weight ,could materially alter the results. The paper does not evaluate sensitivity to these parameters in depth, and findings may not transfer to other PoS systems or future Ethereum upgrades.
+**The empirical result has limited inferential power.** Finding no manipulation is consistent with several explanations: the attack is hard to run reliably, validators are honest, the reputational risk outweighs the gain, or manipulation happens in ways the tests cannot detect.
 
-**The empirical section has limited inferential power.** The finding of no detected manipulation is valid, but it cannot distinguish between four possible explanations: the attack is too complex to execute reliably; validators are behaving honestly; the reputational risk outweighs the gain; or manipulation is occurring but is undetectable with the methods used. This ambiguity limits what conclusions can be drawn from the empirical null result.
+## Bridging the gaps
 
----
+The cleanest fix is a **cryptographic redesign** of the beacon. [EIP-7998](https://eips.ethereum.org/EIPS/eip-7998) turns `randao_reveal` into a per-slot BLS-based VRF: proposers sign the previous epoch's RANDAO mix and the current slot instead of only the epoch number. That closes the bias window, and it also helps with Single Secret Leader Election. It needs a hard fork.
 
-## Bridging the Gaps
+**Verifiable delay functions (VDFs)** are a complementary approach: the output is only known after a mandatory computation delay, so withholding cannot be targeted. Current VDF constructions are hard to deploy at Ethereum's scale without specialised hardware.
 
-The cleanest resolution to the bias problem is a **cryptographic redesign** of the randomness beacon. [EIP-7998](https://eips.ethereum.org/EIPS/eip-7998) addresses this directly by converting `randao_reveal` into a per-slot BLS-based VRF: instead of signing only the epoch number, proposers sign a container holding the previous epoch's RANDAO mix and the current slot number. This makes each reveal unpredictable even to the proposer themselves, eliminating the bias window entirely and enabling Single Secret Leader Election (SSLE) as a downstream benefit. The proposal requires a hard fork, which introduces coordination and timeline uncertainty, but represents the most complete fix available.
+Shorter-term mitigations include penalising missed tail slots more heavily, changing the proposer boost or the epoch length to make exploitable patterns rarer or less useful, and monitoring. None of them closes the attack completely. The authors' repository, [forking_randao_manipulation](https://github.com/nagyabi/forking_randao_manipulation), includes tooling that detects these manipulations on mainnet.
 
-Verifiable delay functions (VDFs) offer a complementary approach: by forcing the randomness output to be finalised only after a mandatory computation delay, late omissions cannot affect the outcome. The practical challenge is that current VDF constructions do not scale to Ethereum's validator set without centralised or trusted computation infrastructure.
+## Empirical evidence
 
-Shorter-term mitigations discussed in the literature include penalising missed tail slots more aggressively, increasing the proposer boost to make forking harder, or extending epoch length to reduce the frequency of exploitable slot patterns. None of these fully close the attack surface, but they could raise the cost and reduce the frequency of successful exploitation while a protocol-level fix is implemented.
+The authors analysed Ethereum beacon-chain data from **22 September 2022 to 1 October 2024**. They identified every epoch in which a large entity held consecutive tail slots, the precondition for both attacks, and tested whether its behaviour deviated from honest behaviour.
 
-The [forking_randao_manipulation](https://github.com/nagyabi/forking_randao_manipulation) repository released alongside the paper provides detection tooling that can flag anomalous slot behaviour on mainnet, offering an operational monitoring layer in the interim.
+Lido could have used selfish mixing **47,694** times in that period. It had **four** consecutive tail slots in **737** epochs and missed at least one of them in only **3**. Across the major entities the authors found no statistically significant deviation: *"Our empirical measurements … revealed no statistically significant traces of these attacks to date."*
 
----
+## Reproducing the numbers
 
-## Empirical Evidence
+We wrote [`randaosim`](https://github.com/lakshyajain-0291/randao-fork-analysis), a small Python package (numpy and matplotlib only) with tests that pin the paper's published numbers, and a [notebook](https://github.com/lakshyajain-0291/randao-fork-analysis/blob/main/notebooks/reproduce.ipynb) that regenerates everything below in about a minute on a laptop. Every number in this section comes from that notebook.
 
-Nagy et al. validate their analysis against Ethereum beacon chain data covering September 2022 to October 2024. They identify all epochs where large pools held consecutive tail slots, the prerequisite for both selfish mixing and forking attacks, and test whether those pools' observed behaviour deviates from the honest baseline.
+**What reproduces exactly.** The selfish-mixing column of Table 2 (Alpturer & Weinberg's model) and the Bitcoin selfish-mining column match the paper to all four printed decimals, for every stake from 1% to 45%. Monte Carlo simulations of the policies agree with the exact values within their error bars.
 
-For Lido - the largest pool at ~28% stake - there were 737 epochs with four consecutive tail slots, representing 737 opportunities to execute a selfish mixing or forking strategy. Of those, Lido missed at least one tail slot in only 3 cases. Across all major pools examined, the authors find no statistically significant deviation from honest behaviour. RANDAO output values in epochs where manipulation was possible do not skew toward "BEST" outcomes more than chance would predict.
+**The paper's small model.** We implemented the 16-state EAS(2, 1) model with the slot-30 decision and the option to regret. Its state values have the same shape and ordering as the paper's Figure 6, and it beats selfish mixing by about **0.05 slots per epoch** for α between 0.25 and 0.35 (+0.046, +0.053 and +0.041), matching the paper's "∼0.05 more slots". For α ≥ 0.4 it falls slightly *behind* selfish mixing, because EAS(2, 1) only uses the last two tail slots while selfish mixing can use all of them.
 
-The paper's conclusion is clear: *"Our empirical measurements… revealed no statistically significant traces of these attacks to date."* Whether this reflects genuine honesty, insufficient incentive, fear of detection, or operational difficulty remains an open question, but it does suggest the theoretical risk has not yet translated into practice.
+![Extra share of slots over the honest share. Our EAS(2,1) model (red) beats selfish mixing (blue) only slightly; the paper's EAS(6,2) results (black dots) are much higher at large stakes.](figures/gain_over_honest.svg)
 
-For broader context, the authors also compare Ethereum's manipulability to Bitcoin's PoW selfish mining at equivalent resource shares. Ethereum's combined selfish-mixing and forking attack produces lower effective-stake gains than Bitcoin selfish mining across all tested stake levels, suggesting Ethereum's beacon, while imperfect, is not the worst-case design in the landscape.
+**The headline forking column.** The paper's SM + forking numbers come from EAS(6, 2), which includes many more forking patterns, such as `AAH·A`, `AHH·A` and two-slot heads. We did not rebuild that model. Instead we kept the single `AH·A` fork and let selfish mixing use up to *m* tail slots. As *m* grows our results converge: at α = 0.40 they go from 42.60% (m = 2) to 43.11% (m = 8), above selfish mixing's 42.62% but far below the paper's 47.49%. So most of the paper's extra gain at large stakes comes from the richer fork patterns, not from the simplest one.
 
-Please also view the [Presentation](https://canva.link/7zo6votgar1f03d) visualizing the paper.
+![Our model's extra share as the tail cap m grows (solid), against selfish mixing (dotted) and the paper's EAS(6,2) (dashed).](figures/convergence.svg)
 
----
+**How often the attacker acts.** In a simulation of 100,000 epochs at α = 0.30, our EAS(2, 1) attacker behaves honestly in 78.3% of epochs, selfish-mixes in 16.6%, forks in 3.9% and regrets in 1.2%; 0.73% of slots end up without a canonical block. The paper's larger model forks far more often: in 18.94% of epochs at the same stake (Figure 8).
+
+![How often each action is taken in our EAS(2,1) model.](figures/action_mix.svg)
+
+### Beyond the paper
+
+**Proposer boost.** The boost goes to the adversary's own on-time block in slot 0, so a *smaller* boost makes forking harder: the minimum stake for `AH·A` rises from 20% at today's 0.4 to 23.3% at 0.3 and 26.7% at 0.2.
+
+![Left: minimum stake for the AH·A fork as a function of the proposer boost (Theorem 1). Right: our model's gain over selfish mixing at α = 0.3.](figures/proposer_boost.svg)
+
+**Epoch length.** Shorter epochs make selfish mixing *more* profitable, because a run of adversarial tail slots is a larger part of a short epoch: at α = 0.3 the selfish-mixing share is 32.01% with 8-slot epochs, 31.78% with 16 and 31.45% with 32.
+
+![Selfish-mixing extra share for different epoch lengths.](figures/epoch_length.svg)
+
+**What we did not reproduce.** The SM + forking column of Table 2 (EAS(6, 2)), and everything based on mainnet data (Figures 9, 10 and 13, Tables 3–5). For those, see the authors' repository.
 
 ## References
 
 - Nagy, Á., Tapolcai, J., Seres, I. A., & Ladóczki, B. (2025). *[Forking the RANDAO: Manipulating Ethereum's Distributed Randomness Beacon](https://eprint.iacr.org/2025/037)*. IACR ePrint 2025/037.
-- Alpturer, K., & Weinberg, M. (2024). *[Optimal RANDAO Manipulation in Ethereum](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.AFT.2024.10)*. In *Advances in Financial Technologies (AFT 2024)*.
-- Wahrstätter, T. (2023). *[Selfish Mixing and RANDAO Manipulation](https://ethresear.ch/t/selfish-mixing-and-randao-manipulation/16081)*. Ethereum Research Forum.
-- EIP-7998 (2025). *[Turn `randao_reveal` into a VRF](https://eips.ethereum.org/EIPS/eip-7998)*. Ethereum Improvement Proposals.
-- Eyal, I., & Sirer, E. (2014). *[Majority is not Enough: Bitcoin Mining is Vulnerable](https://arxiv.org/abs/1311.0243)*. Financial Cryptography and Data Security, FC 2014.
+- Alpturer, K., & Weinberg, S. M. (2024). *[Optimal RANDAO Manipulation in Ethereum](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.AFT.2024.10)*. AFT 2024.
+- Wahrstätter, T. (2023). *[Selfish Mixing and RANDAO Manipulation](https://ethresear.ch/t/selfish-mixing-and-randao-manipulation/16081)*. Ethereum Research.
+- EIP-7998 (2025). *[Turn `randao_reveal` into a VRF](https://eips.ethereum.org/EIPS/eip-7998)*.
+- Eyal, I., & Sirer, E. G. (2014). *[Majority is not Enough: Bitcoin Mining is Vulnerable](https://arxiv.org/abs/1311.0243)*. Financial Cryptography 2014.
 - Nagy, Á., et al. (2025). *[forking_randao_manipulation](https://github.com/nagyabi/forking_randao_manipulation)*. GitHub repository.
+
+Our presentation of the paper is [on Canva](https://canva.link/7zo6votgar1f03d). The text and images of this post are licensed CC BY 4.0; the code is MIT.
