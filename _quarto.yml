@@ -1,0 +1,27 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+    - index.qmd
+    - post/index.qmd
+
+website:
+  title: "Forking the RANDAO"
+  site-url: "https://lakshyajain-0291.github.io/randao-fork-analysis/"
+  repo-url: "https://github.com/lakshyajain-0291/randao-fork-analysis"
+  repo-actions: [source, issue]
+  navbar:
+    left:
+      - href: post/index.qmd
+        text: Post
+      - href: "https://github.com/lakshyajain-0291/randao-fork-analysis/blob/main/notebooks/reproduce.ipynb"
+        text: Notebook
+    right:
+      - icon: github
+        href: "https://github.com/lakshyajain-0291/randao-fork-analysis"
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    html-math-method: katex

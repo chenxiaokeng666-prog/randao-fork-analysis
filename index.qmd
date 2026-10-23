@@ -1,0 +1,7 @@
+---
+title: "Forking the RANDAO"
+---
+
+<meta http-equiv="refresh" content="0; url=post/index.html">
+
+The post is at [post/index.html](post/index.html).

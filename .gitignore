@@ -10,3 +10,7 @@ dist/
 _site/
 .quarto/
 /paper.pdf
+
+/.quarto/
+**/*.quarto_ipynb
+/.quarto/
