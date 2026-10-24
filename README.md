@@ -34,8 +34,8 @@ pytest
 ```python
 from randaosim import selfish_mixing, forking, bitcoin
 
-selfish_mixing.solve(0.20).share         # 0.20677... (Table 2: 20.6777%)
-forking.solve(0.30).share                # 0.31616... EAS(2,1) selfish mixing + forking
+selfish_mixing.solve(0.20).share  # 0.20677... (Table 2: 20.6777%)
+forking.solve(0.30).share  # 0.31616... EAS(2,1) selfish mixing + forking
 bitcoin.selfish_mining_revenue(0.30, 1)  # 0.38062... (Table 2: 38.0622%)
 ```
 
