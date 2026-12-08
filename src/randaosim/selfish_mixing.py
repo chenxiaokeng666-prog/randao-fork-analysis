@@ -92,7 +92,7 @@ def solve(alpha: float, L: int = EPOCH_LENGTH, tol: float = 1e-12, max_iter: int
         v = new_v
         if converged:
             break
-    return Result(share=g / L, gain=g, values=v, alpha=alpha, L=L, iterations=iterations)
+    return Result(share=float(g / L), gain=float(g), values=v, alpha=alpha, L=L, iterations=iterations)
 
 
 def honest_share(alpha: float) -> float:

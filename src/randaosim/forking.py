@@ -212,8 +212,8 @@ def solve(
             break
     _, p_hide = model.values(U)
     return ForkingResult(
-        share=g / L,
-        gain=g,
+        share=float(g / L),
+        gain=float(g),
         values=dict(zip(S, U.tolist(), strict=True)),
         p_hide=p_hide,
         alpha=alpha,
